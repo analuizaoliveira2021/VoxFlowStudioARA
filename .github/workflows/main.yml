@@ -1,0 +1,100 @@
+name: Build VoxFlow Studio ARA v2 (Windows x64 VST3 + Standalone)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract VoxFlow Overlay ZIP if present
+        shell: pwsh
+        run: |
+          if (!(Test-Path "overlay/CMakeLists.txt")) {
+            $zip = Get-ChildItem -Recurse -Filter "*VoxFlow*v2*.zip" | Select-Object -First 1
+            if ($null -eq $zip) {
+              $zip = Get-ChildItem -Recurse -Filter "*VoxFlow*.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            }
+            if ($null -eq $zip) {
+              Write-Error "Arquivo VoxFlowStudioARA_v2_Overlay.zip nao encontrado! Envie o ZIP na aba Code."
+              exit 1
+            }
+            Write-Host "Extraindo $($zip.FullName)..."
+            Expand-Archive -Path $zip.FullName -DestinationPath "." -Force
+          }
+          if (!(Test-Path "overlay/CMakeLists.txt")) {
+            Write-Error "Pasta overlay/ nao encontrada apos extracao."
+            exit 1
+          }
+
+      - name: Clone Upstream PitchNet with Submodules (JUCE + ARA SDK + r8brain)
+        shell: pwsh
+        run: |
+          git clone --recursive https://github.com/SessionLoops/PitchNet.git src
+          cd src
+          git checkout c09e853
+          git submodule update --init --recursive
+
+      - name: Apply VoxFlow Studio ARA v2 Overlay
+        shell: pwsh
+        run: |
+          Copy-Item -Path "overlay\*" -Destination "src" -Recurse -Force
+          Write-Host "Overlay VoxFlow Studio ARA v2 aplicado com sucesso!"
+
+      - name: Download RMVPE ONNX Model
+        shell: pwsh
+        run: |
+          $modelPath = "src\Resources\models\rmvpe.onnx"
+          if (!(Test-Path $modelPath)) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $modelPath) | Out-Null
+            Invoke-WebRequest -Uri "https://github.com/mdkrain/HachiTune/releases/download/Resources%2Fmodels/rmvpe.onnx" -OutFile $modelPath
+          }
+
+      - name: Configure CMake (Release x64 - ARA2 VST3 + Standalone)
+        shell: pwsh
+        run: |
+          cmake -S src -B build -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DUSE_DIRECTML=OFF `
+            -DUSE_ASIO=ON `
+            -DENABLE_NOTE_STRETCH=OFF
+
+      - name: Build VoxFlow Studio ARA v2 (VST3 + Standalone)
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target PitchNet PitchNetPlugin_VST3 --parallel
+
+      - name: Package Release Artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "release\VST3" | Out-Null
+          New-Item -ItemType Directory -Force -Path "release\Standalone" | Out-Null
+
+          $vst3Bundle = Get-ChildItem -Path "build\PitchNetPlugin_artefacts\Release\VST3" -Filter "*.vst3" | Select-Object -First 1
+          if ($null -eq $vst3Bundle) {
+            Write-Error "Bundle .vst3 nao encontrado!"
+            exit 1
+          }
+          Copy-Item -Path $vst3Bundle.FullName -Destination "release\VST3\" -Recurse -Force
+
+          Copy-Item -Path "build\PitchNet_artefacts\Release\*" -Destination "release\Standalone\" -Recurse -Force
+          Copy-Item -Path "src\LICENSE" -Destination "release\LICENSE" -Force
+          if (Test-Path "src\THIRD_PARTY_NOTICES.txt") {
+            Copy-Item -Path "src\THIRD_PARTY_NOTICES.txt" -Destination "release\THIRD_PARTY_NOTICES.txt" -Force
+          }
+
+          Write-Host "Conteudo empacotado:"
+          Get-ChildItem -Path "release" -Recurse | Select-Object -First 30 FullName
+
+      - name: Upload VoxFlow Studio ARA v2 Windows x64
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoxFlowStudioARA-v2-Windows-x64
+          path: release/
